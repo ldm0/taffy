@@ -648,7 +648,13 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 15. Determine the flex container’s used cross size.
     debug_log!("determine_container_cross_size");
-    let total_line_cross_size = determine_container_cross_size(&flex_lines, known_dimensions, &mut constants);
+    let min_content_column = run_mode == RunMode::ComputeSize
+        && inputs.sizing_purpose == crate::SizingPurpose::IntrinsicContribution
+        && constants.is_wrap
+        && constants.dir.cross_axis() == constants.writing_mode.inline_axis()
+        && available_space.cross(constants.dir) == AvailableSpace::MinContent;
+    let total_line_cross_size =
+        determine_container_cross_size(&flex_lines, known_dimensions, &mut constants, min_content_column);
 
     // We have the container size.
     // If our caller does not care about performing layout we are done now.
@@ -2722,6 +2728,7 @@ fn determine_container_cross_size(
     flex_lines: &[FlexLine],
     node_size: Size<Option<f32>>,
     constants: &mut AlgoConstants,
+    min_content_column: bool,
 ) -> f32 {
     let total_cross_axis_gap = sum_axis_gaps(constants.gap.cross(constants.dir), flex_lines.len());
     let total_line_cross_size: f32 = flex_lines.iter().map(|line| line.cross_size).sum::<f32>();
@@ -2732,7 +2739,22 @@ fn determine_container_cross_size(
     let max_cross_size = constants.max_size.cross(constants.dir);
     let outer_container_size = node_size
         .cross(constants.dir)
-        .unwrap_or(total_line_cross_size + total_cross_axis_gap + padding_border_sum)
+        .unwrap_or_else(|| {
+            let content_cross_size = if min_content_column {
+                // A wrapping column flexbox takes its largest item contribution
+                // under a min-content constraint. The definite main size still
+                // resolves percentages and sizes the items in their actual lines.
+                // https://www.w3.org/TR/css-flexbox-1/#intrinsic-cross-sizes
+                flex_lines
+                    .iter()
+                    .flat_map(|line| line.items.iter())
+                    .map(|item| item.hypothetical_outer_size.cross(constants.dir))
+                    .fold(0.0, f32_max)
+            } else {
+                total_line_cross_size + total_cross_axis_gap
+            };
+            content_cross_size + padding_border_sum
+        })
         .maybe_clamp(min_cross_size, max_cross_size)
         .max(padding_border_sum - cross_scrollbar_gutter);
     let inner_container_size = f32_max(outer_container_size - padding_border_sum, 0.0);

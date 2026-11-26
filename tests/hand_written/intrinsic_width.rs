@@ -2,6 +2,53 @@ use taffy::prelude::*;
 use taffy::style::Float;
 use taffy_test_helpers::{new_test_tree, test_measure_function, TestNodeContext, WritingMode};
 
+#[test]
+fn wrapping_column_min_content_width_uses_the_largest_item() {
+    use super::test_tree::{TestNode, TestTree};
+    use taffy::{LayoutInput, LayoutPartialTree, RequestedAxis, RunMode, SizingMode, SizingPurpose};
+
+    let container = TestNode::container(
+        Display::Flex,
+        Style {
+            flex_direction: FlexDirection::Column,
+            flex_wrap: FlexWrap::Wrap,
+            gap: Size { width: length(10.0), height: length(0.0) },
+            ..Style::default()
+        },
+        Rect::ZERO,
+    );
+    let item = |aspect_ratio| {
+        TestNode::leaf(
+            Style {
+                size: Size { width: Dimension::auto(), height: Dimension::percent(0.75) },
+                aspect_ratio: Some(aspect_ratio),
+                ..Style::default()
+            },
+            Size::ZERO,
+        )
+    };
+    let mut tree = TestTree::new(container, item(0.5));
+    tree.nodes.push(item(1.0));
+    tree.nodes[0].children.push(2);
+
+    for (available_width, expected_width) in [(AvailableSpace::MinContent, 75.0), (AvailableSpace::MaxContent, 122.5)] {
+        let measured = tree.compute_child_size(
+            NodeId::from(0_usize),
+            LayoutInput {
+                known_dimensions: Size { width: None, height: Some(100.0) },
+                known_dimensions_are_definite: Size { width: false, height: true },
+                available_space: Size { width: available_width, height: AvailableSpace::MaxContent },
+                run_mode: RunMode::ComputeSize,
+                sizing_mode: SizingMode::ContentSize,
+                sizing_purpose: SizingPurpose::IntrinsicContribution,
+                axis: RequestedAxis::Horizontal,
+                ..LayoutInput::HIDDEN
+            },
+        );
+        assert_eq!(measured.size.width, expected_width);
+    }
+}
+
 fn text_context() -> TestNodeContext {
     TestNodeContext::ahem_text("aaaaaaaaaaaaaaaa\u{200b}bbbbbbbb".to_owned(), WritingMode::Horizontal)
 }
