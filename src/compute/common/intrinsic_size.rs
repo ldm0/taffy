@@ -23,18 +23,46 @@ fn measure_intrinsic_width(
     inputs: LayoutInput,
     constraint: AvailableSpace,
 ) -> IntrinsicSizeResult {
-    tree.measure_child_size_with_metadata(
-        node_id,
-        ChildLayoutInput::new(
-            Size { width: None, height: inputs.known_dimensions.height },
-            inputs.parent_size,
-            inputs.parent_writing_mode,
-            Size { width: constraint, height: inputs.available_space.height },
-            SizingMode::ContentSize,
-            inputs.vertical_margins_are_collapsible,
-        ),
-        RequestedAxis::Horizontal,
-    )
+    let (height, height_is_definite, depends_on_block_constraints) =
+        if let Some(height) = inputs.known_dimensions.height {
+            (Some(height), inputs.known_dimensions_are_definite.height, false)
+        } else {
+            // A width keyword measures content, but descendants can still
+            // resolve percentages against the box's definite authored height.
+            let style = tree.get_core_container_style(node_id);
+            let height = style.size().height;
+            let min_height = Dimension::from(style.min_size().height);
+            let max_height = Dimension::from(style.max_size().height);
+            let resolve = |size: Dimension| size.maybe_resolve(inputs.parent_size.height, |v, b| tree.calc(v, b));
+            let border_box_height = resolve(height).map(|height| {
+                let percentage_basis =
+                    inputs.constraint_space(tree.get_writing_mode(node_id)).margin_padding_percentage_basis();
+                let padding = style.padding().resolve_or_zero(percentage_basis, |v, b| tree.calc(v, b));
+                let border = style.border().resolve_or_zero(percentage_basis, |v, b| tree.calc(v, b));
+                let inset = (padding + border).vertical_axis_sum();
+                let adjustment = if style.box_sizing() == BoxSizing::ContentBox { inset } else { 0.0 };
+                (height + adjustment)
+                    .maybe_clamp(
+                        resolve(min_height).map(|size| size + adjustment),
+                        resolve(max_height).map(|size| size + adjustment),
+                    )
+                    .max(inset)
+            });
+            let depends = [height, min_height, max_height].into_iter().any(Dimension::may_have_percentage_dependence);
+            (border_box_height, border_box_height.is_some(), depends)
+        };
+    let mut probe = ChildLayoutInput::new(
+        Size { width: None, height },
+        inputs.parent_size,
+        inputs.parent_writing_mode,
+        Size { width: constraint, height: inputs.available_space.height },
+        SizingMode::ContentSize,
+        inputs.vertical_margins_are_collapsible,
+    );
+    probe.definite_dimensions.height = height.filter(|_| height_is_definite);
+    let mut result = tree.measure_child_size_with_metadata(node_id, probe, RequestedAxis::Horizontal);
+    result.depends_on_block_constraints |= depends_on_block_constraints;
+    result
 }
 
 /// One resolved intrinsic width together with cache dependency metadata.

@@ -22,6 +22,43 @@ mod tests {
     }
 
     #[test]
+    fn authored_intrinsic_width_preserves_the_clamped_percentage_height() {
+        use crate::hand_written::test_tree::{TestNode, TestTree};
+        use taffy::{measure_intrinsic_width_constraints, LayoutInput, SizingMode};
+
+        let root = TestNode::container(
+            Display::Block,
+            Style {
+                box_sizing: taffy::BoxSizing::ContentBox,
+                size: Size { width: Dimension::max_content(), height: percent(0.5) },
+                max_size: Size { width: auto(), height: length(80.0) },
+                padding: Rect::length(10.0),
+                ..Style::default()
+            },
+            Rect::ZERO,
+        );
+        let child = TestNode::leaf(
+            Style { size: Size { width: auto(), height: percent(1.0) }, aspect_ratio: Some(1.0), ..Style::default() },
+            Size { width: 100.0, height: 100.0 },
+        );
+        let mut tree = TestTree::new(root, child);
+        for (parent_height, expected_width) in [(100.0, 70.0), (300.0, 100.0)] {
+            let measured = measure_intrinsic_width_constraints(
+                &mut tree,
+                NodeId::from(0_usize),
+                LayoutInput {
+                    parent_size: Size { width: Some(500.0), height: Some(parent_height) },
+                    sizing_mode: SizingMode::InherentSize,
+                    available_space: Size::MAX_CONTENT,
+                    ..LayoutInput::HIDDEN
+                },
+            );
+            assert_eq!(measured.preferred, Some(expected_width));
+            assert!(measured.depends_on_block_constraints);
+        }
+    }
+
+    #[test]
     fn percentage_preferred_width_is_reresolved_after_intrinsic_parent_width() {
         let mut taffy = new_test_tree();
         let atom = taffy.new_leaf_with_context(block_style(), TestNodeContext::fixed(60.0, 20.0)).unwrap();
