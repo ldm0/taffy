@@ -49,6 +49,47 @@ fn wrapping_column_min_content_width_uses_the_largest_item() {
     }
 }
 
+#[test]
+fn wrapping_column_min_content_width_uses_authored_item_size_before_flexing() {
+    use super::test_tree::{TestNode, TestTree};
+    use taffy::{LayoutInput, LayoutPartialTree, RequestedAxis, RunMode, SizingMode, SizingPurpose};
+
+    let root = TestNode::container(
+        Display::Flex,
+        Style { flex_direction: FlexDirection::Column, flex_wrap: FlexWrap::Wrap, ..Style::default() },
+        Rect::ZERO,
+    );
+    for (height, basis, expected_width) in
+        [(auto(), auto(), 100.0), (auto(), length(120.0), 100.0), (length(80.0), length(120.0), 80.0)]
+    {
+        let child = TestNode::leaf(
+            Style {
+                size: Size { width: auto(), height },
+                min_size: Size { width: auto(), height: length(0.0) },
+                flex_basis: basis,
+                aspect_ratio: Some(1.0),
+                ..Style::default()
+            },
+            Size { width: 100.0, height: 100.0 },
+        );
+        let mut tree = TestTree::new(root.clone(), child);
+        let measured = tree.compute_child_size(
+            NodeId::from(0_usize),
+            LayoutInput {
+                known_dimensions: Size { width: None, height: Some(50.0) },
+                known_dimensions_are_definite: Size { width: false, height: true },
+                available_space: Size { width: AvailableSpace::MinContent, height: AvailableSpace::MaxContent },
+                run_mode: RunMode::ComputeSize,
+                sizing_mode: SizingMode::ContentSize,
+                sizing_purpose: SizingPurpose::IntrinsicContribution,
+                axis: RequestedAxis::Horizontal,
+                ..LayoutInput::HIDDEN
+            },
+        );
+        assert_eq!(measured.size.width, expected_width);
+    }
+}
+
 fn text_context() -> TestNodeContext {
     TestNodeContext::ahem_text("aaaaaaaaaaaaaaaa\u{200b}bbbbbbbb".to_owned(), WritingMode::Horizontal)
 }

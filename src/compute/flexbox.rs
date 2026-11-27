@@ -10,8 +10,8 @@ use crate::style::{
 use crate::style::{CoreStyle, FlexDirection, FlexboxContainerStyle, FlexboxItemStyle};
 use crate::style_helpers::{TaffyMaxContent, TaffyMinContent};
 use crate::tree::{
-    AxisStaticAlign, AxisStaticEdge, AxisStaticPosition, LayoutFlexboxContainer, LayoutPartialTreeExt, NodeId,
-    OofPositioningArea,
+    AxisStaticAlign, AxisStaticEdge, AxisStaticPosition, ChildLayoutInput, LayoutFlexboxContainer,
+    LayoutPartialTreeExt, NodeId, OofPositioningArea,
 };
 use crate::tree::{Baselines, Layout, LayoutInput, LayoutOutput, OofCandidate, OofCandidates, RunMode, SizingMode};
 use crate::util::debug::debug_log;
@@ -588,6 +588,18 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
         }
     }
 
+    if run_mode == RunMode::ComputeSize
+        && inputs.sizing_purpose == crate::SizingPurpose::IntrinsicContribution
+        && constants.is_wrap
+        && !constants.flow.main_axis_is_inline
+        && available_space.cross(constants.dir) == AvailableSpace::MinContent
+    {
+        // A wrapping column's min-content cross size is its largest item
+        // contribution (§9.9.2). Measure with the item's authored sizing and
+        // the definite percentage basis before flexible lengths are applied.
+        return measure_column_min_content_cross_size(tree, &flex_lines, known_dimensions, &constants);
+    }
+
     // 6. Resolve the flexible lengths of all the flex items to find their used main size.
     debug_log!("resolve_flexible_lengths");
     for line in &mut flex_lines {
@@ -648,13 +660,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
 
     // 15. Determine the flex container’s used cross size.
     debug_log!("determine_container_cross_size");
-    let min_content_column = run_mode == RunMode::ComputeSize
-        && inputs.sizing_purpose == crate::SizingPurpose::IntrinsicContribution
-        && constants.is_wrap
-        && constants.dir.cross_axis() == constants.writing_mode.inline_axis()
-        && available_space.cross(constants.dir) == AvailableSpace::MinContent;
-    let total_line_cross_size =
-        determine_container_cross_size(&flex_lines, known_dimensions, &mut constants, min_content_column);
+    let total_line_cross_size = determine_container_cross_size(&flex_lines, known_dimensions, &mut constants);
 
     // We have the container size.
     // If our caller does not care about performing layout we are done now.
@@ -2728,41 +2734,93 @@ fn determine_container_cross_size(
     flex_lines: &[FlexLine],
     node_size: Size<Option<f32>>,
     constants: &mut AlgoConstants,
-    min_content_column: bool,
 ) -> f32 {
     let total_cross_axis_gap = sum_axis_gaps(constants.gap.cross(constants.dir), flex_lines.len());
     let total_line_cross_size: f32 = flex_lines.iter().map(|line| line.cross_size).sum::<f32>();
-
-    let padding_border_sum = constants.content_box_inset.cross_axis_sum(constants.dir);
-    let cross_scrollbar_gutter = constants.scrollbar_gutter.cross(constants.dir);
-    let min_cross_size = constants.min_size.cross(constants.dir);
-    let max_cross_size = constants.max_size.cross(constants.dir);
-    let outer_container_size = node_size
-        .cross(constants.dir)
-        .unwrap_or_else(|| {
-            let content_cross_size = if min_content_column {
-                // A wrapping column flexbox takes its largest item contribution
-                // under a min-content constraint. The definite main size still
-                // resolves percentages and sizes the items in their actual lines.
-                // https://www.w3.org/TR/css-flexbox-1/#intrinsic-cross-sizes
-                flex_lines
-                    .iter()
-                    .flat_map(|line| line.items.iter())
-                    .map(|item| item.hypothetical_outer_size.cross(constants.dir))
-                    .fold(0.0, f32_max)
-            } else {
-                total_line_cross_size + total_cross_axis_gap
-            };
-            content_cross_size + padding_border_sum
-        })
-        .maybe_clamp(min_cross_size, max_cross_size)
-        .max(padding_border_sum - cross_scrollbar_gutter);
-    let inner_container_size = f32_max(outer_container_size - padding_border_sum, 0.0);
+    let outer_container_size =
+        resolve_container_cross_size(node_size, total_line_cross_size + total_cross_axis_gap, constants);
+    let inner_container_size =
+        f32_max(outer_container_size - constants.content_box_inset.cross_axis_sum(constants.dir), 0.0);
 
     constants.container_size.set_cross(constants.dir, outer_container_size);
     constants.inner_container_size.set_cross(constants.dir, inner_container_size);
 
     total_line_cross_size
+}
+
+fn resolve_container_cross_size(
+    node_size: Size<Option<f32>>,
+    content_cross_size: f32,
+    constants: &AlgoConstants,
+) -> f32 {
+    let padding_border_sum = constants.content_box_inset.cross_axis_sum(constants.dir);
+    node_size
+        .cross(constants.dir)
+        .unwrap_or(content_cross_size + padding_border_sum)
+        .maybe_clamp(constants.min_size.cross(constants.dir), constants.max_size.cross(constants.dir))
+        .max(padding_border_sum - constants.scrollbar_gutter.cross(constants.dir))
+}
+
+fn measure_column_min_content_cross_size(
+    tree: &mut impl LayoutFlexboxContainer,
+    lines: &[FlexLine],
+    known_dimensions: Size<Option<f32>>,
+    constants: &AlgoConstants,
+) -> LayoutOutput {
+    let dir = constants.dir;
+    let parent_size = constants
+        .node_inner_size
+        .with_main(dir, constants.node_inner_size.main(dir).filter(|_| constants.has_definite_main_size));
+    let mut content_cross_size: f32 = 0.0;
+    let mut depends_on_block_constraints = false;
+    for item in lines.iter().flat_map(|line| line.items.iter()) {
+        let padding_border = (item.padding + item.border).sum_axes();
+        let box_adjustment = if item.box_sizing == BoxSizing::ContentBox { padding_border } else { Size::ZERO };
+        let authored_size = item.untransferred_size.maybe_add(box_adjustment);
+        let bounds = item.ratio_constraints(tree.get_writing_mode(item.node));
+        let main_size = authored_size
+            .main(dir)
+            .maybe_clamp(bounds.min_size.main(dir), bounds.max_size.main(dir))
+            .maybe_max(padding_border.main(dir));
+        let cross_style = item.size_style.cross(dir);
+        let preferred_cross = if cross_style.is_auto() {
+            Size::NONE
+                .with_main(dir, main_size)
+                .maybe_apply_aspect_ratio_with_box_sizing(item.aspect_ratio, BoxSizing::BorderBox, padding_border)
+                .cross(dir)
+        } else {
+            authored_size.cross(dir)
+        };
+        let cross_size = preferred_cross.unwrap_or_else(|| {
+            let available_cross = match resolve_sizing_keyword(cross_style, None, None, |v, b| tree.calc(v, b)) {
+                Some(SizingKeywordResolution::Exact(size)) => return size,
+                Some(SizingKeywordResolution::Measure(space)) => space,
+                None => AvailableSpace::MinContent,
+            };
+            let probe = ChildLayoutInput::new(
+                Size::NONE.with_main(dir, main_size),
+                parent_size,
+                constants.writing_mode,
+                Size::MAX_CONTENT
+                    .with_main(dir, main_size.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite))
+                    .with_cross(dir, available_cross),
+                SizingMode::ContentSize,
+                Line::FALSE,
+            );
+            let result = tree.measure_child_size_with_metadata(item.node, probe, dir.cross_axis().into());
+            depends_on_block_constraints |= result.depends_on_block_constraints;
+            result.size.cross(dir)
+        });
+        let contribution = cross_size
+            .maybe_clamp(bounds.min_size.cross(dir), bounds.max_size.cross(dir))
+            .max(padding_border.cross(dir))
+            + item.margin.cross_axis_sum(dir);
+        content_cross_size = content_cross_size.max(contribution);
+    }
+
+    let cross_size = resolve_container_cross_size(known_dimensions, content_cross_size, constants);
+    LayoutOutput::from_outer_size(constants.container_size.with_cross(dir, cross_size))
+        .with_block_constraint_dependency(depends_on_block_constraints)
 }
 
 /// Align all flex lines per `align-content`.
