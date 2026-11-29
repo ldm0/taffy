@@ -469,7 +469,7 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
         axis: AbsoluteAxis,
         vertical_margins_are_collapsible: Line<bool>,
     ) -> f32 {
-        self.compute_child_layout(
+        self.compute_child_size(
             node_id,
             LayoutInput {
                 known_dimensions,
@@ -502,7 +502,7 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
         sizing_mode: SizingMode,
         vertical_margins_are_collapsible: Line<bool>,
     ) -> Size<f32> {
-        self.compute_child_layout(
+        self.compute_child_size(
             node_id,
             LayoutInput {
                 known_dimensions,

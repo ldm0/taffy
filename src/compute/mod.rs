@@ -309,7 +309,7 @@ fn compute_in_flow_root_layout(
                     probe.sizing_mode = SizingMode::ContentSize;
                     probe.run_mode = RunMode::ComputeSize;
                     probe.sizing_purpose = crate::SizingPurpose::IntrinsicContribution;
-                    tree.compute_child_layout(root, probe).size.width
+                    tree.compute_child_size(root, probe).size.width
                 }
             });
         }
