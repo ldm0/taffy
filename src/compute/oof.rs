@@ -694,9 +694,9 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
             ..LayoutInput::HIDDEN
         };
         probe.available_space.width = AvailableSpace::MinContent;
-        let min = tree.compute_child_layout(candidate.node, probe).size.width;
+        let min = tree.compute_child_size(candidate.node, probe).size.width;
         probe.available_space.width = AvailableSpace::MaxContent;
-        let max = tree.compute_child_layout(candidate.node, probe).size.width;
+        let max = tree.compute_child_size(candidate.node, probe).size.width;
         known_dimensions.width =
             Some(stretch_fit_size.width.max(min).min(max).maybe_clamp(min_size.width, max_size.width));
     }

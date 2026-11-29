@@ -2221,7 +2221,7 @@ fn determine_hypothetical_cross_size(
         };
 
         let child_inner_cross = child_cross.unwrap_or_else(|| {
-            tree.compute_child_layout(
+            tree.compute_child_size(
                 child.node,
                 LayoutInput {
                     run_mode: RunMode::ComputeSize,

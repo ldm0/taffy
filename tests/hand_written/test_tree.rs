@@ -1,8 +1,8 @@
 use taffy::prelude::*;
 use taffy::{
     compute_block_layout, compute_flexbox_layout, compute_grid_layout, compute_leaf_layout_with_context,
-    compute_root_layout, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LeafLayoutContext, ResolvedAspectRatio,
+    compute_root_layout, IntrinsicSizeResult, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer,
+    LayoutInput, LayoutOutput, LeafLayoutContext, RequestedAxis, ResolvedAspectRatio, RunMode,
 };
 
 #[derive(Clone)]
@@ -53,13 +53,14 @@ impl TestNode {
 
 pub(super) struct TestTree {
     pub(super) nodes: Vec<TestNode>,
+    size_probes: Vec<(NodeId, LayoutInput)>,
 }
 
 impl TestTree {
     pub(super) fn new(root: TestNode, child: TestNode) -> Self {
         let mut nodes = vec![root, child];
         nodes[0].children.push(1);
-        Self { nodes }
+        Self { nodes, size_probes: Vec::new() }
     }
 
     pub(super) fn compute(&mut self, available_space: Size<AvailableSpace>) {
@@ -156,6 +157,11 @@ impl LayoutPartialTree for TestTree {
         }
         result
     }
+
+    fn compute_child_size(&mut self, node_id: NodeId, inputs: LayoutInput) -> IntrinsicSizeResult {
+        self.size_probes.push((node_id, inputs));
+        self.compute_child_layout(node_id, inputs).into_intrinsic_size_result()
+    }
 }
 
 impl LayoutBlockContainer for TestTree {
@@ -248,5 +254,41 @@ impl taffy::LayoutContainingBlock for TestTree {
     }
     fn add_hoisted_children(&mut self, id: NodeId, children: &[NodeId]) {
         self.nodes[usize::from(id)].hoisted_children.extend_from_slice(children);
+    }
+}
+
+#[test]
+fn pure_size_probes_use_compute_child_size() {
+    let root = TestNode::container(
+        Display::Flex,
+        Style {
+            position: Position::Relative,
+            size: Size { width: Dimension::min_content(), height: auto() },
+            ..Style::default()
+        },
+        Rect::ZERO,
+    );
+    let mut tree = TestTree::new(root, TestNode::leaf(Style::default(), Size { width: 30.0, height: 10.0 }));
+    let absolute =
+        TestNode::leaf(Style { position: Position::Absolute, ..Style::default() }, Size { width: 20.0, height: 15.0 });
+    tree.nodes[0].children.push(2);
+    tree.nodes.push(absolute);
+    tree.compute(Size { width: AvailableSpace::Definite(120.0), height: AvailableSpace::Definite(80.0) });
+
+    for (node, axis, width) in [
+        (0_usize, RequestedAxis::Both, AvailableSpace::MinContent),
+        (1, RequestedAxis::Horizontal, AvailableSpace::MinContent),
+        (1, RequestedAxis::Vertical, AvailableSpace::Definite(30.0)),
+        (2, RequestedAxis::Horizontal, AvailableSpace::MinContent),
+        (2, RequestedAxis::Horizontal, AvailableSpace::MaxContent),
+        (2, RequestedAxis::Both, AvailableSpace::Definite(30.0)),
+    ] {
+        assert!(
+            tree.size_probes.iter().any(|(id, inputs)| *id == NodeId::from(node)
+                && inputs.run_mode == RunMode::ComputeSize
+                && inputs.axis == axis
+                && inputs.available_space.width == width),
+            "missing size probe for node {node} on {axis:?} at {width:?}"
+        );
     }
 }
