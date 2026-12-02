@@ -431,11 +431,24 @@ pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
 
 /// Round cumulative edges to a finite, positive number of grid steps per unit.
 pub fn round_layout_with_scale_factor(tree: &mut impl RoundTree, node_id: NodeId, scale_factor: f32) {
+    round_layout_with_origin(tree, node_id, Point::ZERO, scale_factor);
+}
+
+/// Round a subtree using the cumulative unrounded coordinates of its parent.
+///
+/// The origin uses the same units as the unrounded layout. The scale factor
+/// gives the number of rounding grid steps per unit.
+pub fn round_layout_with_origin(
+    tree: &mut impl RoundTree,
+    node_id: NodeId,
+    parent_origin: Point<f32>,
+    scale_factor: f32,
+) {
     assert!(
         scale_factor.is_finite() && scale_factor > 0.0,
         "layout rounding scale factor must be finite and greater than zero"
     );
-    round_layout_inner(tree, node_id, 0.0, 0.0, scale_factor);
+    round_layout_inner(tree, node_id, parent_origin.x, parent_origin.y, scale_factor);
 
     /// Recursive function to apply rounding to all descendents
     fn round_layout_inner(
@@ -712,5 +725,13 @@ mod moli_rounding_regressions {
         assert_eq!(tree.0[0].final_layout.size.width, 100.296875);
         assert_eq!(tree.0[1].final_layout.location.x, 0.328125);
         assert_eq!(tree.0[1].final_layout.size.width, 10.328125);
+
+        let parent_origin = tree.0[0].unrounded.location;
+        let expected = tree.0[1].final_layout;
+        tree.0[0].final_layout = Layout::with_order(1);
+        tree.0[1].final_layout = Layout::with_order(0);
+        round_layout_with_origin(&mut tree, child, parent_origin, 64.0);
+        assert_eq!(tree.0[0].final_layout.order, 1);
+        assert_eq!(tree.0[1].final_layout, expected);
     }
 }
