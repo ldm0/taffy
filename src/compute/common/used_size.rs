@@ -1,10 +1,15 @@
 //! Shared resolution of final border-box sizes at layout-algorithm boundaries.
 
-use super::aspect_ratio::{resolve_size_constraints, SizeConstraintInput, TransferredSizesMode};
-use super::intrinsic_size::measure_intrinsic_width_constraints;
+use super::aspect_ratio::{
+    resolve_size_constraints, ResolvedSizeConstraints, SizeConstraintInput, TransferredSizesMode,
+};
+use super::intrinsic_size::{
+    measure_content_based_block_size, measure_intrinsic_width_constraints, BlockSizeProperties, ContentBasedBlockSize,
+};
 use crate::tree::{ChildLayoutInput, LayoutPartialTreeExt, RequestedAxis};
 use crate::{
-    BoxSizing, CoreStyle, LayoutInput, LayoutPartialTree, MaybeMath, MaybeResolve, ResolveOrZero, Size, SizingMode,
+    AvailableSpace, BoxSizing, CoreStyle, LayoutInput, LayoutPartialTree, LogicalSize, MaybeMath, MaybeResolve,
+    ResolveOrZero, RunMode, Size, SizingMode,
 };
 
 /// A final used-width input together with its intrinsic measurement provenance.
@@ -72,34 +77,8 @@ pub(crate) fn resolve_used_width_inputs_with_auto_width(
         };
     }
 
-    let writing_mode = tree.get_writing_mode(node_id);
-    let percentage_basis = inputs.constraint_space(writing_mode).margin_padding_percentage_basis();
-    let aspect_ratio = tree.get_resolved_aspect_ratio(node_id);
-    let style = tree.get_core_container_style(node_id);
-    let padding = style.padding().resolve_or_zero(percentage_basis, |value, basis| tree.calc(value, basis));
-    let border = style.border().resolve_or_zero(percentage_basis, |value, basis| tree.calc(value, basis));
-    let padding_border = (padding + border).sum_axes();
-    let adjustment = if style.box_sizing() == BoxSizing::ContentBox { padding_border } else { Size::ZERO };
-    let raw_size = style.size();
-    let resolved = resolve_size_constraints(SizeConstraintInput {
-        size: raw_size.maybe_resolve(inputs.parent_size, |value, basis| tree.calc(value, basis)).maybe_add(adjustment),
-        min_size: style
-            .min_size()
-            .maybe_resolve(inputs.parent_size, |value, basis| tree.calc(value, basis))
-            .maybe_add(adjustment),
-        max_size: style
-            .max_size()
-            .maybe_resolve(inputs.parent_size, |value, basis| tree.calc(value, basis))
-            .maybe_add(adjustment),
-        size_is_auto: raw_size.map(|value| value.is_auto()),
-        writing_mode,
-        block_auto_behavior: inputs.block_auto_behavior,
-        transferred_sizes_mode: TransferredSizesMode::Normal,
-        aspect_ratio,
-        padding_border,
-    })
-    .with_intrinsic_width(intrinsic);
-    drop(style);
+    let (resolved, padding_border) = resolve_authored_size_constraints(tree, node_id, inputs);
+    let resolved = resolved.with_intrinsic_width(intrinsic);
 
     // An auto preferred size still needs its intrinsic min/max constraints.
     // Measure the unconstrained auto size first; treating an intrinsic minimum
@@ -130,6 +109,116 @@ pub(crate) fn resolve_used_width_inputs_with_auto_width(
         depends_on_block_constraints,
         applied_aspect_ratio: resolved.aspect_ratio_applied.width,
     }
+}
+
+/// Resolve the automatic block size of a non-replaced flow box with a
+/// preferred ratio. The formatting context provides its inline constraints;
+/// the same content probe and minimum rules as block layout supply its height.
+pub fn resolve_ratio_block_inputs(
+    tree: &mut impl LayoutPartialTree,
+    node_id: crate::NodeId,
+    inputs: LayoutInput,
+) -> LayoutInput {
+    let writing_mode = tree.get_writing_mode(node_id);
+    if inputs.sizing_mode != SizingMode::InherentSize
+        || inputs.run_mode == RunMode::PerformHiddenLayout
+        || inputs.axis == RequestedAxis::from(writing_mode.inline_axis())
+        || writing_mode.to_logical(inputs.known_dimensions).block_size.is_some()
+    {
+        return inputs;
+    }
+    let aspect_ratio = tree.get_resolved_aspect_ratio(node_id);
+    let auto_is_content_based = inputs.block_auto_behavior.is_content_based(aspect_ratio.is_some());
+    if aspect_ratio.is_none() || !auto_is_content_based {
+        return inputs;
+    }
+    let style = tree.get_core_container_style(node_id);
+    let preferred = writing_mode.to_logical(style.size()).block_size;
+    let min = writing_mode.to_logical(style.min_size()).block_size;
+    let max = writing_mode.to_logical(style.max_size()).block_size;
+    let overflow = style.overflow();
+    if !preferred.is_auto() || !min.is_auto() || overflow.x.is_scroll_container() || overflow.y.is_scroll_container() {
+        return inputs;
+    }
+    drop(style);
+
+    let mut inputs = resolve_used_width_inputs(tree, node_id, inputs).inputs;
+    let known = writing_mode.to_logical(inputs.known_dimensions);
+    if known.block_size.is_some() {
+        return inputs;
+    }
+    let (constraints, padding_border) = resolve_authored_size_constraints(tree, node_id, inputs);
+    let min_size = writing_mode.to_logical(constraints.min_size);
+    let max_size = writing_mode.to_logical(constraints.max_size);
+    let padding_border_size = writing_mode.to_logical(padding_border);
+    let style_size = writing_mode.to_logical(constraints.size);
+    let Some(inline_size) = resolve_used_axis(
+        known.inline_size,
+        style_size.inline_size,
+        min_size.inline_size,
+        max_size.inline_size,
+        padding_border_size.inline_size,
+    ) else {
+        return inputs;
+    };
+    let resolver = ContentBasedBlockSize::new(
+        BlockSizeProperties::new(preferred, min.into(), max.into()),
+        aspect_ratio,
+        padding_border,
+        auto_is_content_based,
+        false,
+    );
+    let measured = measure_content_based_block_size(
+        tree,
+        node_id,
+        ChildLayoutInput::new(
+            writing_mode.to_physical(LogicalSize { inline_size: Some(inline_size), block_size: None }),
+            inputs.parent_size,
+            inputs.parent_writing_mode,
+            writing_mode.to_physical(LogicalSize {
+                inline_size: AvailableSpace::Definite(inline_size),
+                block_size: AvailableSpace::MaxContent,
+            }),
+            SizingMode::ContentSize,
+            inputs.vertical_margins_are_collapsible,
+        )
+        .with_block_auto_behavior(inputs.block_auto_behavior),
+        resolver,
+    )
+    .resolve_against(None, constraints.block_axis_constraints(writing_mode));
+    let block_size =
+        resolve_used_axis(None, measured.preferred, measured.min, measured.max, padding_border_size.block_size);
+    inputs.known_dimensions = writing_mode.to_physical(LogicalSize { inline_size: Some(inline_size), block_size });
+    inputs
+}
+
+fn resolve_authored_size_constraints(
+    tree: &impl LayoutPartialTree,
+    node_id: crate::NodeId,
+    inputs: LayoutInput,
+) -> (ResolvedSizeConstraints, Size<f32>) {
+    let writing_mode = tree.get_writing_mode(node_id);
+    let percentage_basis = inputs.constraint_space(writing_mode).margin_padding_percentage_basis();
+    let aspect_ratio = tree.get_resolved_aspect_ratio(node_id);
+    let style = tree.get_core_container_style(node_id);
+    let calc = |value, basis| tree.calc(value, basis);
+    let padding = style.padding().resolve_or_zero(percentage_basis, calc);
+    let border = style.border().resolve_or_zero(percentage_basis, calc);
+    let padding_border = (padding + border).sum_axes();
+    let adjustment = if style.box_sizing() == BoxSizing::ContentBox { padding_border } else { Size::ZERO };
+    let raw_size = style.size();
+    let resolved = resolve_size_constraints(SizeConstraintInput {
+        size: raw_size.maybe_resolve(inputs.parent_size, calc).maybe_add(adjustment),
+        min_size: style.min_size().maybe_resolve(inputs.parent_size, calc).maybe_add(adjustment),
+        max_size: style.max_size().maybe_resolve(inputs.parent_size, calc).maybe_add(adjustment),
+        size_is_auto: raw_size.map(|value| value.is_auto()),
+        writing_mode,
+        block_auto_behavior: inputs.block_auto_behavior,
+        transferred_sizes_mode: TransferredSizesMode::Normal,
+        aspect_ratio,
+        padding_border,
+    });
+    (resolved, padding_border)
 }
 
 /// Resolve one used border-box axis while preserving a fixed size supplied by

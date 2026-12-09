@@ -603,7 +603,7 @@ mod tests {
 pub use common::intrinsic_size::{
     measure_intrinsic_width_constraints, resolve_intrinsic_width_inputs_with_provenance, IntrinsicWidthConstraints,
 };
-pub use common::used_size::{resolve_used_width_inputs, ResolvedWidthInputs};
+pub use common::used_size::{resolve_ratio_block_inputs, resolve_used_width_inputs, ResolvedWidthInputs};
 
 /// Cache an intrinsic probe without exposing a full layout result to its caller.
 pub fn compute_cached_size<T: LayoutPartialTree + CacheTree>(
