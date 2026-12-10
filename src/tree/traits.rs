@@ -408,6 +408,11 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     fn get_block_percentage_resolution_height(&self, _node_id: NodeId, height: Option<f32>) -> Option<f32> {
         height
     }
+    /// Inherited content-box height for percentage sizing in an indefinite block.
+    /// This basis is independent of the height available for positioning and stretch.
+    fn get_inherited_block_percentage_resolution_height(&self, _node_id: NodeId, _inputs: LayoutInput) -> Option<f32> {
+        None
+    }
     /// Whether block alignment includes floated content.
     fn block_alignment_includes_floats(&self, _node_id: NodeId) -> bool {
         true

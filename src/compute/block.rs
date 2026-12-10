@@ -717,6 +717,12 @@ fn compute_inner(
     let container_percentage_resolution_height =
         tree.get_block_percentage_resolution_height(node_id, container_percentage_resolution_height);
 
+    let inherited_percentage_height = if container_percentage_resolution_height.is_none() {
+        tree.get_inherited_block_percentage_resolution_height(node_id, inputs)
+    } else {
+        None
+    };
+
     // 3. Perform final item layout and return content height
     //
     // Percentage padding and borders resolve against the *containing block's* width
@@ -744,6 +750,7 @@ fn compute_inner(
         &mut items,
         container_outer_width,
         container_percentage_resolution_height,
+        inherited_percentage_height,
         content_box_inset,
         resolved_content_box_inset,
         resolved_border,
@@ -1336,6 +1343,7 @@ fn perform_final_layout_on_in_flow_children(
     items: &mut [BlockItem],
     container_outer_width: f32,
     container_percentage_resolution_height: Option<f32>,
+    inherited_percentage_height: Option<f32>,
     content_box_inset: Rect<f32>,
     resolved_content_box_inset: Rect<f32>,
     resolved_border: Rect<f32>,
@@ -1352,7 +1360,9 @@ fn perform_final_layout_on_in_flow_children(
     let container_inner_width = (container_outer_width - resolved_content_box_inset.horizontal_axis_sum()).max(0.0);
     let container_percentage_resolution_height =
         container_percentage_resolution_height.maybe_sub(resolved_content_box_inset.vertical_axis_sum());
-    let parent_size = Size { width: Some(container_inner_width), height: container_percentage_resolution_height };
+    let containing_block_size =
+        Size { width: Some(container_inner_width), height: container_percentage_resolution_height };
+    let parent_size = containing_block_size.map_height(|height| height.or(inherited_percentage_height));
     // Vertical available space in block flow is indefinite, NOT a min-content
     // constraint: MaxContent is taffy's representation of "indefinite".
     // Passing MinContent here made every descendant grid believe it was being
@@ -1490,7 +1500,7 @@ fn perform_final_layout_on_in_flow_children(
 
                 // A relatively positioned float is placed as a float first, then offset by its
                 // inset. The offset does not affect the placement of other content (CSS 2.2 9.4.3).
-                let inset_offset = resolve_relative_offset(item, parent_size, direction, tree);
+                let inset_offset = resolve_relative_offset(item, containing_block_size, direction, tree);
                 location.x += inset_offset.x;
                 location.y += inset_offset.y;
 
@@ -1833,7 +1843,7 @@ fn perform_final_layout_on_in_flow_children(
             };
 
             // Resolve item inset
-            let inset_offset = resolve_relative_offset(item, parent_size, direction, tree);
+            let inset_offset = resolve_relative_offset(item, containing_block_size, direction, tree);
 
             // Set y_margin_offset (same bfc child)
             if item.is_in_same_bfc
