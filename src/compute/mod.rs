@@ -622,7 +622,7 @@ mod moli_leaf;
 pub use moli_leaf::{
     compute_leaf_layout_for_moli, compute_leaf_layout_with_aspect_ratio,
     compute_leaf_layout_with_aspect_ratio_and_writing_mode, compute_leaf_layout_with_context,
-    compute_leaf_layout_with_scrollbar_insets, LeafLayoutContext,
+    compute_leaf_layout_with_definiteness, compute_leaf_layout_with_scrollbar_insets, LeafLayoutContext,
 };
 
 /// Preserve measured dependencies and conservatively detect percentage block constraints.

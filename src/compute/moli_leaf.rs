@@ -156,6 +156,21 @@ pub fn compute_leaf_layout_with_context<MeasureFunction>(
 where
     MeasureFunction: FnOnce(Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>,
 {
+    compute_leaf_layout_with_definiteness(inputs, style, context, resolve_calc_value, measure_function).0
+}
+
+/// Computes a leaf and reports which physical sizes are definite before content measurement.
+/// Preferred aspect-ratio transfer preserves the definiteness of its source axis.
+pub fn compute_leaf_layout_with_definiteness<MeasureFunction>(
+    inputs: LayoutInput,
+    style: &impl CoreStyle,
+    context: LeafLayoutContext,
+    resolve_calc_value: impl Fn(*const (), f32) -> f32,
+    measure_function: MeasureFunction,
+) -> (LayoutOutput, Size<bool>)
+where
+    MeasureFunction: FnOnce(Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>,
+{
     let LeafLayoutContext { writing_mode, resolved_aspect_ratio, scrollbar_insets } = context;
     let percentage_basis = inputs.constraint_space(writing_mode).margin_padding_percentage_basis();
     let LayoutInput { known_dimensions, parent_size, available_space, sizing_mode, run_mode, .. } = inputs;
@@ -168,12 +183,16 @@ where
 
     // Resolve node's preferred/min/max sizes (width/heights) against the available space (percentages resolve to pixel values)
     // For ContentSize mode, we pretend that the node has no size styles as these should be ignored.
-    let (node_size, node_min_size, node_max_size, aspect_ratio, applied_aspect_ratio) = match sizing_mode {
+    let known_definiteness =
+        known_dimensions.zip_map(inputs.known_dimensions_are_definite, |size, definite| size.map(|_| definite));
+    let (node_size, node_min_size, node_max_size, aspect_ratio, applied_aspect_ratio, definite_size) = match sizing_mode
+    {
         SizingMode::ContentSize => {
             let node_size = known_dimensions;
             let node_min_size = Size::NONE;
             let node_max_size = Size::NONE;
-            (node_size, node_min_size, node_max_size, None, false)
+            let definite_size = known_definiteness.unwrap_or(Size { width: false, height: false });
+            (node_size, node_min_size, node_max_size, None, false, definite_size)
         }
         SizingMode::InherentSize => {
             let raw_size = style.size();
@@ -204,6 +223,7 @@ where
             // other axis through the preferred ratio at the leaf boundary just
             // like an authored one-axis size.
             let size_before_ratio = known_dimensions.or(style_size);
+            let definite_before_ratio = known_definiteness.unwrap_or(style_size.map(|size| size.is_some()));
             let node_size = apply_preferred_aspect_ratio(
                 size_before_ratio,
                 raw_size.map(|dimension| dimension.is_auto()),
@@ -212,11 +232,15 @@ where
                 resolved_aspect_ratio,
                 pb_sum,
             );
+            let transferred = size_before_ratio.zip_map(node_size, |before, after| before.is_none() && after.is_some());
+            let definite_size = Size {
+                width: definite_before_ratio.width || (transferred.width && definite_before_ratio.height),
+                height: definite_before_ratio.height || (transferred.height && definite_before_ratio.width),
+            };
             let applied_aspect_ratio = run_mode == RunMode::ComputeSize
                 && known_dimensions.width.is_none()
-                && (preferred_inline_from_aspect_ratio
-                    || (size_before_ratio.width.is_none() && node_size.width.is_some()));
-            (node_size, style_min_size, style_max_size, resolved_aspect_ratio, applied_aspect_ratio)
+                && (preferred_inline_from_aspect_ratio || transferred.width);
+            (node_size, style_min_size, style_max_size, resolved_aspect_ratio, applied_aspect_ratio, definite_size)
         }
     };
 
@@ -243,7 +267,10 @@ where
         let used_size = resolve_used_size(known_dimensions, node_size, node_min_size, node_max_size, pb_sum);
         if let Size { width: Some(width), height: Some(height) } = used_size {
             let size = Size { width, height };
-            return LayoutOutput::from_outer_size(size).with_applied_aspect_ratio(applied_aspect_ratio);
+            return (
+                LayoutOutput::from_outer_size(size).with_applied_aspect_ratio(applied_aspect_ratio),
+                definite_size,
+            );
         };
     }
 
@@ -337,5 +364,5 @@ where
     let mut output = LayoutOutput::from_sizes(size, overflow);
     output.margins_can_collapse_through =
         !has_styles_preventing_being_collapsed_through && size.height == 0.0 && measured_size.height == 0.0;
-    output.with_applied_aspect_ratio(applied_aspect_ratio)
+    (output.with_applied_aspect_ratio(applied_aspect_ratio), definite_size)
 }

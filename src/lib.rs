@@ -140,5 +140,6 @@ pub use compute::{
 
 pub use compute::{
     compute_leaf_layout_with_aspect_ratio, compute_leaf_layout_with_aspect_ratio_and_writing_mode,
-    compute_leaf_layout_with_context, compute_leaf_layout_with_scrollbar_insets, LeafLayoutContext,
+    compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness, compute_leaf_layout_with_scrollbar_insets,
+    LeafLayoutContext,
 };
